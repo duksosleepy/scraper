@@ -1,26 +1,28 @@
 import functools
-import hashlib
 import logging
 import logging.config
 import random
 import sqlite3
 import time
-import uuid
 
 import httpx
 import uvicorn
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Form, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+templates = Jinja2Templates(directory="templates")
+
 rate_limit_store = {}
-api_key = {
-    "b42cbdb211f7065513e40f2dbd373025609c17ef03823887e51183274813d38e": "00010203-0405-0607-0809-0a0b0c0d0e0f"
-}
-MAX_REQUESTS = 5
+
+MAX_REQUESTS = 50
 TIME_WINDOW = 60
 
+origins = ["http://127.0.0.1:5500", "http://localhost:8000"]
 # --- Database setup ---
 con = sqlite3.connect("crawl.db", check_same_thread=False)
 con.execute("pragma journal_mode=wal")
@@ -93,10 +95,11 @@ app = FastAPI(
     version="0.1.0",
 )
 
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
 
 class ScrapeRequest(BaseModel):
     url: str
-    time: int
 
 
 user_agent_list = [
@@ -129,55 +132,86 @@ async def rate_limiter(request: Request, call_next):
     request_times.append(now)
     rate_limit_store[client_ip] = request_times
 
-    client_ip = request.client.host or "unknown"
-    user_agent = request.headers.get("User-Agent", "unknown")
-    language = request.headers.get("Accept-Language")
-    raw_fingerprint = f"{client_ip}:{user_agent}:{language}"
-    device_id = hashlib.sha256(raw_fingerprint.encode()).hexdigest()
-    log.info(device_id)
-    if device_id not in api_key:
-        api_key[device_id] = uuid.UUID("{00010203-0405-0607-0809-0a0b0c0d0e0f}")
+    # client_ip = request.client.host or "unknown"
+    # user_agent = request.headers.get("User-Agent", "unknown")
+    # language = request.headers.get("Accept-Language")
+    # raw_fingerprint = f"{client_ip}:{user_agent}:{language}"
+    # device_id = hashlib.sha256(raw_fingerprint.encode()).hexdigest()
+    # log.info(device_id)
+    # if device_id not in api_key:
+    #     api_key[device_id] = uuid.UUID("{00010203-0405-0607-0809-0a0b0c0d0e0f}")
 
-    x_api_token = request.headers.get("X-API-TOKEN")
+    # x_api_token = request.headers.get("X-API-TOKEN")
 
-    if not x_api_token:
-        return JSONResponse(
-            status_code=401,
-            content={"status": 401, "error": "Missing X-API-TOKEN header"},
-        )
-    if x_api_token != api_key[device_id]:
-        return JSONResponse(
-            status_code=403,
-            content={"status": 403, "error": "Invalid X-API-TOKEN"},
-        )
-    log.info(f"Received X-API-TOKEN: {x_api_token}")
+    # if not x_api_token:
+    #     return JSONResponse(
+    #         status_code=401,
+    #         content={"status": 401, "error": "Missing X-API-TOKEN header"},
+    #     )
+    # if x_api_token != api_key[device_id]:
+    #     return JSONResponse(
+    #         status_code=403,
+    #         content={"status": 403, "error": "Invalid X-API-TOKEN"},
+    #     )
+    # log.info(f"Received X-API-TOKEN: {x_api_token}")
 
     return await call_next(request)
 
 
+@app.get("/", response_class=HTMLResponse)
+async def form_page(request: Request):
+    return templates.TemplateResponse("main.html", {"request": request})
+
+
 @functools.lru_cache
-@app.post("/scrape")
-async def scrape(request: ScrapeRequest):
-    response = await client.get(request.url, headers=head)
-    log.info("Send request successfully!")
-    soup = BeautifulSoup(response.text, "html.parser")
+@app.post("/scrape", response_class=HTMLResponse)
+async def scrape(request: Request, url_input: str = Form(...)):
     try:
         res = cur.execute(
-            "SELECT * FROM storage WHERE domain = ?", (request.url,)
+            "SELECT * FROM storage WHERE domain = ?", (url_input,)
         )
         row = res.fetchone()
+
         if row:
-            return {"status": 200, "content": row[1]}
+            log.info("Fetched from DB")
+            content = row[1]
         else:
+            response = await client.get(url_input, headers=head)
+            log.info("Send request successfully!")
+            soup = BeautifulSoup(response.text, "html.parser")
+            content = soup.prettify()
             cur.execute(
                 "INSERT INTO storage(domain, content) VALUES (?, ?);",
-                (request.url, soup.prettify()),
+                (url_input, content),
             )
             con.commit()
-            return {"status": 200, "content": soup.prettify()}
+
+        return templates.TemplateResponse(
+            "main.html",
+            {
+                "request": request,
+                "scraped": content,
+            },
+        )
+
     except Exception as e:
         log.error(f"Database error: {e}")
-        return {"status": 500, "error": str(e)}
+        return templates.TemplateResponse(
+            "index.html",
+            {
+                "request": request,
+                "scraped": f"Error: {str(e)}",
+            },
+        )
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def main():

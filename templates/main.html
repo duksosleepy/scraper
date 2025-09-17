@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}">
+    <title>Web Scraper</title>
+</head>
+<body>
+    <main>
+        <form id="scrape-form" action="{{ url_for('scrape') }}" method="post">
+            <p id="url-input-container">
+                <input type="url" required value="https://example.com" id="url-input" name="url_input" size="30"/>
+            </p>
+            <p class="button">
+                <button type="submit">Get content!!</button>
+            </p>
+        </form>
+
+        <textarea id="result-textarea" placeholder="Scraped content will appear here..." readonly>
+{% if scraped %}{{ scraped }}{% endif %}
+        </textarea>
+    </main>
+</body>
+</html>
